@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { CatalogItem } from "@/db/schema";
 import { analyzeQuoteMessage, GEMINI_FALLBACK_MODELS, GEMINI_OPENAI_BASE, resetQuoteModelCooldown } from "@/lib/ai-provider";
 import { splitRoomRequest } from "@/lib/quote-assistant-recommend";
+import { namedRoomMix } from "@/lib/quote-assistant-rooms";
 import { quoteAssistantInputSchema } from "@/lib/quote-assistant-schema";
 
 for (const name of ["AI_PROVIDER", "AI_API_KEY", "OPENAI_API_KEY", "AI_BASE_URL", "AI_MODEL"]) delete process.env[name];
@@ -209,4 +210,48 @@ test("a saturated model is tried last on the next request", async () => {
     await analyzeQuoteMessage({ ...ai, message: "je veux une chambre" });
   });
   assert.deepEqual(models, [ai.model, GEMINI_FALLBACK_MODELS[0], GEMINI_FALLBACK_MODELS[0]]);
+});
+test("a request for several room types is spread over distinct categories", async () => {
+  const message = "je veux TROIS chambres DE TROIS TYPE avec terrasse";
+  const stock = { ...stay, people: 1, availabilityFor: async () => ({ ...(await fullStock()), 3: 1 }) };
+  const result = await local({ message, ...stock });
+  assert.equal(result.lines.length, 3);
+  assert.equal(result.lines[0].catalogItemId, 3);
+  assert.ok(result.lines.every((line) => line.quantity === 1));
+  assert.match(result.warnings[0], /Terrasse privée/);
+  assert.deepEqual(result.roomOptions?.find((option) => option.catalogItemId === 3), { catalogItemId: 3, available: 1 });
+  const fromAi = await withFetch(() => reply({ lines: [room("chambres avec terrasse", 1, 3)] }), () => analyzeQuoteMessage({ ...ai, message, ...stock }));
+  assert.equal(new Set(fromAi.lines.map((line) => line.catalogItemId)).size, 3);
+  assert.equal(fromAi.lines[0].catalogItemId, 3);
+  const five = await local({ message: "5 chambres de 2 catégories différentes" });
+  assert.deepEqual(five.lines.map((line) => line.quantity), [3, 2]);
+  assert.equal((await local({ message: "une chambre de chaque catégorie" })).lines.length, 4);
+  assert.equal((await local({ locale: "en", message: "three rooms of different types" })).lines.length, 3);
+  assert.equal(summary(await local({ message: "3 chambres du même type" })), "3x1");
+});
+
+test("named room categories keep the quantity given for each", async () => {
+  const cases: [string, string][] = [
+    ["2 chambres standard, 1 suite junior et 1 suite senior", "2x1 1x4 1x2"],
+    ["je veux 2 standard et 3 junior", "2x1 3x4"],
+    ["chambre standard : 2, suite junior : 3", "2x1 3x4"],
+    ["chambres standard x2 + suite présidentielle x1", "2x1 1x3"],
+    ["3 chambres de type standard ainsi que deux chambres de catégorie senior", "3x1 2x2"],
+    ["2 chambres standard 1 suite junior", "2x1 1x4"],
+    ["4 chambres : chambre standard et suite junior", "2x1 2x4"],
+    ["deux chambres standard ainsi qu'une suite senior", "2x1 1x2"],
+  ];
+  for (const [message, expected] of cases) assert.equal(summary(await local({ message })), expected, message);
+  assert.equal(summary(await mocked("2 standard et 3 junior", [room("chambres", 1, 5)])), "2x1 3x4");
+  assert.deepEqual(namedRoomMix("une chambre standard ou une suite junior", catalog), []);
+  assert.equal(summary(await mocked("une chambre standard ou une suite junior", [room("chambre", 1)])), "1x1");
+});
+
+test("rooms that match best are kept and completed when stock is short", async () => {
+  const result = await local({ message: "je veux 3 chambres avec terrasse", ...stay, availabilityFor: async () => ({ ...(await fullStock()), 3: 1 }) });
+  assert.equal(summary(result), "1x3 2x1");
+  assert.equal(result.warnings.length, 1);
+  const big = await local({ message: "il nous faut 10 chambres", ...stay, availabilityFor: fullStock });
+  assert.equal(big.lines.reduce((sum, line) => sum + line.quantity, 0), 10);
+  assert.equal(big.lines.length, 2);
 });

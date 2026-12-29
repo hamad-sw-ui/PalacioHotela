@@ -28,6 +28,7 @@ import {
   restaurantLineIdentity,
 } from "@/lib/quote-pricing";
 import type { QuoteAssistantProposalLine, QuoteAssistantResult } from "@/lib/quote-assistant-schema";
+import { QuoteRoomMixer } from "@/components/quote-room-mixer";
 import { authFetch } from "@/lib/client-session";
 import {
   getQuoteDraft,
@@ -706,6 +707,50 @@ export function QuoteClient({
     if (!assistantResult) return;
     applyAssistantSelection(assistantResult);
   }
+  const roomMixer = (assistantApplied || assistantBusy) && assistantResult?.roomOptions?.length ? assistantResult.roomOptions : null;
+  function roomsInCart(itemId: number) {
+    return cart.filter((line) => line.property_id === itemId).reduce((sum, line) => sum + line.quantity, 0);
+  }
+  function roomLimit(option: { catalogItemId: number; available: number }) {
+    return Math.max(0, Math.min(50, remaining[option.catalogItemId] ?? option.available));
+  }
+  /** Sets how many rooms of each given category the selection holds. */
+  function setAssistantRooms(changes: { id: number; quantity: number }[]) {
+    if (!assistantResult) return;
+    resumeQuoteDraft();
+    const ownedBefore = new Map(assistantOwned.current);
+    const fresh = new Map(changes.map((change) => [change.id, id()]));
+    setCart((old) => {
+      let next = [...old];
+      const owned = new Map(ownedBefore);
+      for (const change of changes) {
+        const current = next.filter((line) => line.property_id === change.id);
+        if (!current.length) {
+          if (change.quantity > 0) {
+            const lineId = fresh.get(change.id)!;
+            next.push({ lineId, property_id: change.id, quantity: change.quantity });
+            owned.set(lineId, "accommodation");
+          }
+          continue;
+        }
+        for (const line of current) if (line !== current[0] || change.quantity < 1) owned.delete(line.lineId);
+        next = next.flatMap((line) => line.property_id !== change.id ? [line] : line === current[0] && change.quantity > 0 ? [{ ...line, quantity: change.quantity }] : []);
+      }
+      assistantOwned.current = owned;
+      return next;
+    });
+    // Keep the proposal lines (and their reasons) aligned without shifting other lines' indexes.
+    const lines = assistantResult.lines.map((line) => {
+      const change = changes.find((entry) => entry.id === line.catalogItemId);
+      return change ? { ...line, quantity: change.quantity } : line;
+    });
+    for (const change of changes) {
+      if (change.quantity > 0 && !lines.some((line) => line.catalogItemId === change.id)) {
+        lines.push({ requestedLabel: items.find((item) => item.id === change.id)?.nameFr || "chambre", category: "accommodation", catalogItemId: change.id, quantity: change.quantity, confidence: 1 });
+      }
+    }
+    setAssistantResult({ ...assistantResult, lines, warnings: [] });
+  }
   function swapAssistantLine(index: number, catalogItemId: number) {
     const current = assistantResult?.lines[index];
     const target = current?.alternatives?.find((entry) => entry.catalogItemId === catalogItemId);
@@ -1365,8 +1410,43 @@ export function QuoteClient({
                             ? tr(locale, "Notre proposition", "Our proposal")
                             : tr(locale, "Aucune proposition pour le moment", "No proposal yet")}
                         </strong>
-                        {assistantResult.lines.length > 0 && <ul>
+                        {roomMixer && (() => {
+                          const rows = roomMixer.flatMap((option) => {
+                            const item = items.find((entry) => entry.id === option.catalogItemId);
+                            if (!item) return [];
+                            const reason = assistantResult.lines.find((line) => line.catalogItemId === item.id)?.reason;
+                            const max = roomLimit(option);
+                            const details = [
+                              assistantPrice(item),
+                              tr(locale, `${item.capacity} pers. max`, `up to ${item.capacity} guests`),
+                              reason,
+                              max > 0 && max < 50 ? tr(locale, `${max} dispo.`, `${max} left`) : "",
+                            ].filter(Boolean).join(" · ");
+                            return [{ id: item.id, name: (locale === "en" ? item.nameEn : item.nameFr).trim(), details, quantity: roomsInCart(item.id), max, capacity: Math.max(1, item.capacity) }];
+                          });
+                          const chosen = rows.filter((row) => row.quantity > 0);
+                          const only = chosen.length === 1 ? chosen[0] : null;
+                          return (
+                            <QuoteRoomMixer
+                              rows={rows}
+                              locale={locale}
+                              disabled={assistantBusy}
+                              onChange={(itemId, quantity) => setAssistantRooms([{ id: itemId, quantity }])}
+                              onReplace={only ? (itemId) => {
+                                const target = rows.find((row) => row.id === itemId)!;
+                                const elsewhere = Math.max(0, peopleMax - only.capacity * only.quantity);
+                                const guests = typeof people === "number" ? Math.ceil(Math.max(0, people - elsewhere) / target.capacity) : 0;
+                                setAssistantRooms([
+                                  { id: only.id, quantity: 0 },
+                                  { id: itemId, quantity: Math.min(target.max, Math.max(only.quantity, guests)) },
+                                ]);
+                              } : undefined}
+                            />
+                          );
+                        })()}
+                        {assistantResult.lines.some((line) => !(roomMixer && line.category === "accommodation")) && <ul>
                           {assistantResult.lines.map((line, index) => {
+                            if (roomMixer && line.category === "accommodation") return null;
                             const item = items.find((entry) => entry.id === line.catalogItemId);
                             const mealLabels = line.mealTypes?.map((meal) => meals.find((entry) => entry[0] === meal)?.[locale === "en" ? 2 : 1] || meal).join(" · ");
                             const alternatives = (line.alternatives || []).flatMap((entry) => {

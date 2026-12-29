@@ -2,6 +2,7 @@ import type { CatalogItem } from "@/db/schema";
 import { normalizeCatalogFeatures } from "@/lib/catalog-features";
 import { formatXaf } from "@/lib/format";
 import { quoteLineTotal } from "@/lib/quote-pricing";
+import { namedRoomMix, roomVariety } from "@/lib/quote-assistant-rooms";
 import type { QuoteAssistantLine, QuoteAssistantProposalLine, QuoteAssistantResult } from "@/lib/quote-assistant-schema";
 
 type Category = QuoteAssistantLine["category"];
@@ -176,7 +177,8 @@ export function countBeforeItem(text: string, item: CatalogItem) {
   return undefined;
 }
 
-export type RoomGroup = { text: string; count: number; perRoom?: number; occupants?: number };
+/** `itemId` pins the category; `fixed` marks a computed share of a larger request. */
+export type RoomGroup = { text: string; count: number; perRoom?: number; occupants?: number; itemId?: number; fixed?: boolean };
 
 const COUNT = "(\\d{1,2}|une?|an?|another|one|deux|two|trois|three|quatre|four|cinq|five|six|sept|seven|huit|eight|neuf|nine|dix|ten)";
 const GUESTS = "(?:personnes?|pers|participants?|invites?|adultes?|adults?|guests?|people|persons?|pax)";
@@ -217,7 +219,7 @@ export function splitRoomRequest(message: string, catalog: CatalogItem[]): { gro
   const rooms = catalog.filter((item) => item.category === "accommodation");
   if (!rooms.length) return none;
   const segments = message
-    .split(/[,;:.!?\n]+|\s+(?:et|and|puis|ainsi que|as well as|plus|dont|including|of which)\s+/i)
+    .split(/[,;:.!?\n+&]+|\s+ainsi qu['’]|\s+(?:et|and|puis|ainsi que|as well as|plus|dont|including|of which)\s+/i)
     .map((segment) => segment?.trim())
     .filter((segment): segment is string => Boolean(segment));
   if (segments.length < 2) return none;
@@ -228,7 +230,7 @@ export function splitRoomRequest(message: string, catalog: CatalogItem[]): { gro
   const whole = foldText(message);
   for (const segment of segments) {
     const at = whole.indexOf(foldText(segment));
-    const joined = at > 0 && /(?:\b(?:et|and|puis|ainsi que|as well as|plus|dont|including|of which)|[;:\n])\s*$/.test(whole.slice(0, at));
+    const joined = at > 0 && /(?:\b(?:et|and|puis|ainsi que|as well as|plus|dont|including|of which)|ainsi qu['’]|[;:\n+&])\s*$/.test(whole.slice(0, at));
     const folded = phrase(segment).replace(/\b(meeting|conference|event|dining|function|banquet) rooms?\b/g, "$1 hall").replace(/\bsalles? de bains?\b/g, "bain").replace(/\b(room service|service en chambre|service de chambre)\b/g, "roomservice");
     const named = catalog.find((item) => mentionsItem(segment, item));
     const head = folded.match(roomHead);
@@ -348,6 +350,22 @@ function pairRoomGroups(lines: QuoteAssistantLine[], groups: RoomGroup[], catalo
     taken.add(slot);
   }
   return pairs;
+}
+
+const limitOf = (candidate: { stock: number }) => Math.min(MAX_QUOTE_QUANTITY, candidate.stock);
+
+/** Spreads `total` rooms over the given categories, one at a time, within stock. */
+function spread(candidates: Candidate[], total: number) {
+  const shares = candidates.map(() => 0);
+  let left = total;
+  while (left > 0) {
+    let moved = false;
+    candidates.forEach((candidate, index) => {
+      if (left > 0 && shares[index] < limitOf(candidate)) { shares[index] += 1; left -= 1; moved = true; }
+    });
+    if (!moved) break;
+  }
+  return shares;
 }
 
 type Candidate = { item: CatalogItem; named: boolean; relevance: number; strong: number; quantity: number; wanted: number; stock: number; fits: boolean; cost: number; inBudget: boolean; roomy: boolean; matched: string[]; guests?: number };
@@ -476,13 +494,69 @@ export function recommendQuoteLines(result: QuoteAssistantResult, input: Context
     return { ...line, category, catalogItemId: chosen && chosen.category === category ? chosen.id : undefined };
   });
   const roomLines = prepared.filter((line) => line.category === "accommodation");
-  if (split.groups.length && roomLines.length === 1) {
-    // The request details several kinds of rooms but only one line came back.
-    const [only] = roomLines;
-    const expanded = split.groups.map((group): QuoteAssistantLine => ({ ...only, requestedLabel: group.text.slice(0, 200), quantity: group.count, catalogItemId: undefined }));
-    prepared = prepared.flatMap((line) => (line === only ? expanded : [line]));
+  const rooms = catalog.filter((item) => item.category === "accommodation");
+  const replaceRooms = (plan: RoomGroup[]) => {
+    const base: QuoteAssistantLine = roomLines[0] || { requestedLabel: "chambres", category: "accommodation", quantity: 1, confidence: 0.8 };
+    const expanded = plan.map((group): QuoteAssistantLine => ({ ...base, requestedLabel: group.text.slice(0, 200) || "chambre", quantity: group.count, catalogItemId: group.itemId }));
+    prepared = roomLines.length ? prepared.flatMap((line) => (line === roomLines[0] ? expanded : line.category === "accommodation" ? [] : [line])) : [...expanded, ...prepared];
+  };
+  const roomText = scopedText(message, "accommodation", catalog);
+  const mix = namedRoomMix(message, catalog);
+  // A split that also holds unnamed rooms ("2 standard et une chambre avec terrasse") stays in charge.
+  const detailed = split.groups.filter((group, index) => !(index === 0 && split.groups.length > 2 && criteriaKey(group.text, rooms).startsWith("|||")));
+  const mixCovers = mix.length >= 2 && mix.length >= detailed.length;
+  const variety = !mix.length && !split.groups.length && rooms.length > 1 ? roomVariety(roomText) : null;
+  let plan: RoomGroup[] | null = null;
+
+  if (mixCovers) {
+    plan = mix.map(({ item, count, text }) => {
+      const known = split.groups.find((group) => mentionsItem(group.text, item));
+      const detail = known ? { ...known } : withOccupants({ text, count });
+      // The category name alone is the criterion; its words must not pull toward another room.
+      return { ...detail, text: item.nameFr, count, itemId: item.id, fixed: true };
+    });
+  } else if (variety && roomLines.length) {
+    const base: QuoteAssistantLine = { ...roomLines[0], quantity: 1 };
+    const preferred = new Set(roomLines.map((line) => line.catalogItemId));
+    const ranked = rank(base, rooms, roomText, context, { used, sizeRooms: false, intent: priceIntent(roomText), ignorePeople: true, budgetLeft: budget })
+      .filter((candidate) => candidate.stock > 0);
+    const order = [...ranked].sort((a, b) => Number(b.strong > 0) - Number(a.strong > 0) || (priceIntent(roomText) ? 0 : Number(preferred.has(b.item.id)) - Number(preferred.has(a.item.id))));
+    const chosen = order.slice(0, Math.min(variety.kinds, variety.perKind ? 10 : variety.total));
+    if (chosen.length) {
+      const proposed = chosen.map((candidate) => roomLines.filter((line) => line.catalogItemId === candidate.item.id).reduce((sum, line) => sum + line.quantity, 0));
+      const keepProposed = context.source === "ai" && proposed.every((share, index) => share > 0 && share <= limitOf(chosen[index])) && proposed.reduce((sum, share) => sum + share, 0) === variety.total;
+      const shares = variety.perKind ? chosen.map((candidate) => Math.min(variety.perKind!, limitOf(candidate))) : keepProposed ? proposed : spread(chosen, variety.total);
+      let left = variety.perKind ? 0 : variety.total - shares.reduce((sum, share) => sum + share, 0);
+      const extra = order.slice(chosen.length);
+      const extraShares = spread(extra, left);
+      left -= extraShares.reduce((sum, share) => sum + share, 0);
+      plan = [...chosen, ...extra].map((candidate, index) => ({ text: roomText, count: [...shares, ...extraShares][index], itemId: candidate.item.id, fixed: true })).filter((group) => group.count > 0);
+      if (variety.explicitKinds && chosen.length < variety.kinds) warnings.push(say(`Seules ${chosen.length} catégories de chambres sont disponibles sur les ${variety.kinds} demandées.`, `Only ${chosen.length} of the ${variety.kinds} requested room categories are available.`));
+      if (left > 0) warnings.push(say(`Il manque ${left} chambre${left > 1 ? "s" : ""} pour atteindre le nombre demandé.`, `${left} more room${left > 1 ? "s are" : " is"} needed to reach the requested number.`));
+      const partial = chosen[0].strong > 0 ? chosen.filter((candidate) => candidate.strong === 0) : [];
+      const wish = partial.length ? reasonFor(chosen[0].item, chosen[0].matched, locale) : undefined;
+      if (wish) {
+        const matching = chosen.filter((candidate) => candidate.strong > 0).map((candidate) => itemName(candidate.item, locale)).join(", ");
+        warnings.push(say(`« ${wish} » : ${matching} uniquement. Nous avons complété avec d’autres catégories.`, `“${wish}”: ${matching} only. We completed the selection with other categories.`));
+      }
+    }
   }
-  const groups = pairRoomGroups(prepared, split.groups, catalog);
+
+  let groups: Map<number, RoomGroup>;
+  if (plan) {
+    replaceRooms(plan);
+    const planned = plan;
+    groups = new Map(prepared.flatMap((line, index) => (line.category === "accommodation" ? [index] : [])).map((index, slot) => [index, planned[slot]]));
+  } else {
+    if (split.groups.length && roomLines.length && roomLines.length !== split.groups.length) {
+      // The request details several kinds of rooms but a different number of lines came back.
+      replaceRooms(split.groups.map((group) => {
+        const same = roomLines.find((line) => rooms.some((item) => item.id === line.catalogItemId && mentionsItem(group.text, item)));
+        return { ...group, itemId: roomLines.length > 1 ? same?.catalogItemId : undefined };
+      }));
+    }
+    groups = pairRoomGroups(prepared, split.groups, catalog);
+  }
   const perCategory = (category: Category) => prepared.filter((line) => line.category === category).length;
   const hasVenue = prepared.some((line) => line.category === "event_hall" || line.category === "conference_room");
   const claimed = new Set(prepared.map((line) => line.catalogItemId).filter((id): id is number => Boolean(id)));
@@ -498,8 +572,13 @@ export function recommendQuoteLines(result: QuoteAssistantResult, input: Context
     return costs.length ? Math.min(...costs) : 0;
   });
 
-  for (const [position, original] of prepared.entries()) {
-    const group = groups.get(position);
+  const overflow = new Map<number, RoomGroup>();
+  const queue = [...prepared];
+  const planned: number[] = prepared.map((_, index) => index);
+  for (let step = 0; step < queue.length; step += 1) {
+    const original = queue[step];
+    const position = planned[step];
+    const group = overflow.get(step) || groups.get(position);
     let line = group ? { ...original, quantity: group.count } : original;
     if (groupPeople && line.category === "restaurant" && !occupantsIn(scopedText(message, "restaurant", catalog)) && (line.quantity === 1 || line.quantity === input.people)) line = { ...line, quantity: groupPeople };
     const reserved = floorCost.slice(position + 1).reduce((sum, cost) => sum + cost, 0);
@@ -513,7 +592,7 @@ export function recommendQuoteLines(result: QuoteAssistantResult, input: Context
       unresolved(say(`Notre catalogue en ligne ne propose pas de prestation « ${frName} » pour le moment. Votre message sera transmis à notre équipe.`, `Our online catalog has no ${enName} at the moment. Your message will still reach our team.`));
       continue;
     }
-    const several = perCategory(line.category) > 1;
+    const several = perCategory(line.category) > 1 || Boolean(group?.fixed);
     const scope = scopedText(message, line.category, catalog);
     const text = group ? group.text : several ? line.requestedLabel : `${scope} ${context.source === "ai" ? "" : line.requestedLabel}`;
     const isRoom = line.category === "accommodation";
@@ -551,13 +630,49 @@ export function recommendQuoteLines(result: QuoteAssistantResult, input: Context
       const cheaper = comparable && intent === "low" && best.cost < picked.cost && best.strong >= picked.strong && (best.roomy || !picked.roomy);
       const cramped = comparable && Boolean(perRoom) && !picked.roomy && best.roomy;
       choice = blocked || outranked || overBudget || unpriced || cheaper || cramped ? best : picked;
+      if (group?.fixed && picked.stock > 0) choice = picked;
+    }
+
+    // Keep the rooms that match best and complete the rest with other categories.
+    let completed = false;
+    if (isRoom && !group?.fixed && !choice.named && choice.wanted > 1 && pool.length > 1) {
+      const others = (first: Candidate) => ranked.filter((candidate) => candidate.item.id !== first.item.id && candidate.stock > 0 && (!perRoom || candidate.roomy || !first.roomy));
+      const partial = sizeRooms ? undefined : ranked
+        .filter((candidate) => candidate.stock > 0 && !candidate.fits && candidate.strong >= 5 && candidate.strong > choice.strong && candidate.inBudget && (!perRoom || candidate.roomy))
+        .sort((a, b) => b.strong - a.strong)[0];
+      const first = partial || (!choice.fits && choice.stock > 0 ? choice : undefined);
+      if (first && others(first).length) {
+        const taken = limitOf(first);
+        let missing = first.wanted - taken;
+        let guestsLeft = sizeRooms && context.people ? context.people - taken * Math.max(1, first.item.capacity || 1) : 0;
+        const fills: RoomGroup[] = [];
+        const covers = (other: Candidate) => Number(limitOf(other) >= (sizeRooms ? Math.ceil(guestsLeft / Math.max(1, other.item.capacity || 1)) : missing));
+        for (const other of others(first).sort((a, b) => b.strong - a.strong || covers(b) - covers(a))) {
+          const capacity = Math.max(1, other.item.capacity || 1);
+          const need = sizeRooms ? Math.ceil(guestsLeft / capacity) : missing;
+          if (need <= 0) break;
+          const count = Math.min(need, limitOf(other));
+          fills.push({ text, count, itemId: other.item.id, fixed: true, perRoom });
+          missing -= count;
+          guestsLeft -= count * capacity;
+        }
+        choice = { ...first, quantity: taken, wanted: taken, fits: true, cost: lineCost(first.item, line, taken, context), guests: perRoom ? perRoom * taken : undefined };
+        completed = true;
+        queue.splice(step + 1, 0, ...fills.map((fill) => ({ ...line, quantity: fill.count, catalogItemId: fill.itemId })));
+        planned.splice(step + 1, 0, ...fills.map(() => position));
+        fills.forEach((fill, offset) => overflow.set(step + 1 + offset, fill));
+        const name = itemName(first.item, locale);
+        warnings.push(say(`${name} : ${taken} disponible${taken > 1 ? "s" : ""}. Nous avons complété avec une autre catégorie.`, `${name}: ${taken} available. We completed the selection with another category.`));
+        const short = sizeRooms ? guestsLeft > 0 : missing > 0;
+        if (short) warnings.push(say("Toutes les chambres disponibles ont été proposées, sans couvrir la totalité de la demande.", "Every available room was proposed, but this does not cover the whole request."));
+      }
     }
 
     if (context.availability && choice.stock === 0) {
       unresolved(say(`Aucune prestation « ${frName} » n’est disponible à ces dates. Essayez d’autres dates ou envoyez votre message à notre équipe.`, `No ${enName} is available on these dates. Try other dates or send your message to our team.`));
       continue;
     }
-    const missed = ranked.find((candidate) => candidate.item.id !== choice.item.id && !candidate.fits && (candidate.named || (candidate.strong > choice.strong && candidate.stock === 0)));
+    const missed = completed || (group?.fixed && choice === picked) ? undefined : ranked.find((candidate) => candidate.item.id !== choice.item.id && !candidate.fits && (candidate.named || (candidate.strong > choice.strong && candidate.stock === 0)));
     if (missed && (context.availability || missed.stock === 0)) warnings.push(say(`${itemName(missed.item, locale)} n’est pas disponible en quantité suffisante : nous vous proposons ${itemName(choice.item, locale)}.`, `${itemName(missed.item, locale)} does not have enough availability, so we suggest ${itemName(choice.item, locale)}.`));
     if (choice.quantity < choice.wanted) warnings.push(say(`${itemName(choice.item, locale)} : quantité ajustée à ${choice.quantity}, le maximum possible pour cette demande.`, `${itemName(choice.item, locale)}: quantity adjusted to ${choice.quantity}, the maximum for this request.`));
 
@@ -608,14 +723,23 @@ export function recommendQuoteLines(result: QuoteAssistantResult, input: Context
   const canApply = lines.some((line) => line.catalogItemId);
   const questions = lines.length ? [...new Set(notes)] : [unrecognizedRequestMessage(locale)];
   const understood = /^(Nous avons compris \d+ personnes|We understood \d+ guests)\.$/;
+  // Once the server has composed and explained the room mix, the model's remarks may contradict it.
+  const composed = context.source === "ai" && (Boolean(plan) || overflow.size > 0);
   const modelWarnings = (result.warnings || [])
     .filter((warning) => !/\?\s*$/.test(warning))
+    .filter((warning) => !composed || understood.test(warning))
     .filter((warning) => !groupPeople || !understood.test(warning))
     .filter((warning) => context.people || !/^(Nous avons compris \d+ personnes|We understood \d+ guests)\.$/.test(warning))
     .map((warning) => warning.replace("Nous avons compris 1 personnes.", "Nous avons compris 1 personne.").replace("We understood 1 guests.", "We understood 1 guest."));
   if (groupPeople && !context.peopleFromForm) modelWarnings.push(say(`Nous avons compris ${groupPeople} personnes.`, `We understood ${groupPeople} guests.`));
+  const roomRanking = pending.find((entry) => lines[entry.index].category === "accommodation")?.ranked;
+  // Every room category, so the visitor can combine them and set each quantity.
+  const roomOptions = canApply && roomRanking && rooms.length > 1
+    ? [...roomRanking].sort((a, b) => Number(used.has(b.item.id)) - Number(used.has(a.item.id))).slice(0, 12).map(({ item }) => ({ catalogItemId: item.id, available: Math.min(MAX_QUOTE_QUANTITY, stockOf(item, context, new Map())) }))
+    : undefined;
   return {
     ...result,
+    ...(roomOptions ? { roomOptions } : {}),
     people: context.people || null,
     lines,
     questions: questions.slice(0, 5),

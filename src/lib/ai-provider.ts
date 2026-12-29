@@ -1,6 +1,7 @@
 import type { CatalogItem } from "@/db/schema";
 import { formatXaf, validDateRange } from "@/lib/format";
 import { assembleQuoteAssistantTable, coerceAssistantModel } from "@/lib/quote-assistant-assemble";
+import { namedRoomMix } from "@/lib/quote-assistant-rooms";
 import { catalogHighlights, countBeforeItem, foldText, itemOffers, mentionsItem, recommendQuoteLines, serviceConcepts } from "@/lib/quote-assistant-recommend";
 import type { QuoteAssistantLine, QuoteAssistantResult } from "@/lib/quote-assistant-schema";
 
@@ -110,7 +111,7 @@ function localAnalyze(message: string, locale: "fr" | "en", catalog: CatalogItem
     push(category, label, quantity, extra);
   };
   const stayText = folded.replace(/\b(meeting|conference|event|dining|function|banquet)\s+rooms?\b/g, "");
-  if (/chambre|suite|heberg|room|stay|nuit|night|\bsejour|\blogement|\bloger\b|\bdormir\b|accommodation|lodging/.test(stayText) || namedIn("accommodation").length) add("accommodation", lang ? "accommodation" : "hébergement", quantityFor(message, "chambres?|suites?|rooms?|bedrooms?", 1), { checkIn: start || undefined, checkOut: end || undefined });
+  if (/chambre|suite|heberg|room|stay|nuit|night|\bsejour|\blogement|\bloger\b|\bdormir\b|accommodation|lodging/.test(stayText) || namedIn("accommodation").length || namedRoomMix(message, catalog).length) add("accommodation", lang ? "accommodation" : "hébergement", quantityFor(message, "chambres?|suites?|rooms?|bedrooms?", 1), { checkIn: start || undefined, checkOut: end || undefined });
   if (/salles? de fetes?|salles? (?:de |d.)(?:banquet|evenement|conference)|mariage|wedding|event hall|reception|celebr|confer|semin|meeting|reunion|\bgala\b|\bvenue\b|\bbapteme\b/.test(folded) || (totalPeople >= 10 && /anniversaire|birthday|\bfete\b|\bparty\b|evenement|\bevent\b|cocktail/.test(folded)) || namedIn("event_hall", "conference_room").length) add("event_hall", lang ? "event hall" : "salle de fête", quantityFor(message, "salles?|rooms?", 1), { dates: dates.length ? dates : undefined, checkIn: start || undefined, checkOut: end || undefined });
   const mealTypes = mealsFor(message);
   if (/restaurant|restauration|repas|dejeuner|lunch|diner|dinner|breakfast|pause[- ]?cafe|coffee break|collation|snack|menu|\bmeals?\b|\bbuffet\b|\bbrunch\b/.test(folded) || namedIn("restaurant").length) {
@@ -361,7 +362,7 @@ function quoteSystemPrompt({ locale, catalog, checkIn, checkOut, people, budget 
     "Create one line per need the visitor actually expressed. Do not add extras they did not ask for. If the text expresses no need at all (for example a bare greeting), return an empty lines list.",
     "Every line MUST have a catalogItemId chosen from that category, even when the request is vague. Pick the single best match using names, amenities, features, description, capacity, price and budget. Never ask the visitor to choose.",
     "If no preference is given, prefer a featured item with a price above 0 that suits the group size and the budget.",
-    "When the visitor asks for several rooms with different criteria, create one line per kind of room, in the same order, and put that room's own criteria in requestedLabel. For a cheap or economical request, pick the lowest-priced item that meets the criteria.",
+    "When the visitor asks for several rooms with different criteria, create one line per kind of room, in the same order, and put that room's own criteria in requestedLabel. When the visitor asks for rooms of different types or categories, spread the requested total over that many distinct catalog items. Keep the exact number of rooms requested for each category. For a cheap or economical request, pick the lowest-priced item that meets the criteria.",
     "quantity: number of rooms for accommodation (enough to host all guests unless a count is given), number of covers for a per-person restaurant, 1 for a venue.",
     "Always return questions as an empty list. Dates and meals are optional: never ask for them. Only fill dates the visitor mentioned or the context dates. Add one short warning only when a requested amenity exists in no catalog item of that category. Do not explain your choice and do not ask for more details; otherwise return an empty warnings list.",
     "Use only catalog ids provided. Never invent prices, availability or confirmations. Inventory units are catalog-wide totals, not live or date-specific availability; never infer or promise availability from them. Final stock validation happens on the server when the quote is processed.",

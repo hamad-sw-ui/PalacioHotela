@@ -36,9 +36,11 @@ export const quoteAssistantInputSchema = z.object({
 export type QuoteAssistantLine = z.infer<typeof quoteAssistantLineSchema>;
 /** Another catalog item the visitor can swap in, sized by the server. */
 export type QuoteAssistantAlternative = { catalogItemId: number; quantity: number };
+export type QuoteAssistantRoomOption = { catalogItemId: number; available: number };
 export type QuoteAssistantProposalLine = QuoteAssistantLine & { alternatives?: QuoteAssistantAlternative[]; reason?: string };
 export type QuoteAssistantResult = Omit<z.infer<typeof quoteAssistantModelSchema>, "lines"> & {
   lines: QuoteAssistantProposalLine[];
+  roomOptions?: QuoteAssistantRoomOption[];
   source: "local" | "ai";
   canApply: boolean;
   checkIn?: string | null;
