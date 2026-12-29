@@ -27,7 +27,7 @@ import {
   quoteLineTotal,
   restaurantLineIdentity,
 } from "@/lib/quote-pricing";
-import type { QuoteAssistantResult } from "@/lib/quote-assistant-schema";
+import type { QuoteAssistantProposalLine, QuoteAssistantResult } from "@/lib/quote-assistant-schema";
 import { authFetch } from "@/lib/client-session";
 import {
   getQuoteDraft,
@@ -56,6 +56,8 @@ type CartLine = {
   parent_item_name?: string;
 };
 type Initial = { itemId?: string; kind?: string };
+/** Links a proposal line to the cart line it filled. `owned` is false when that cart line pre-existed. */
+type AssistantLink = { lineId: string; owned: boolean; category: string };
 type Me = {
   user: {
     fullName: string;
@@ -187,6 +189,8 @@ export function QuoteClient({
   const [assistantResult, setAssistantResult] =
     useState<QuoteAssistantResult | null>(null);
   const [assistantApplied, setAssistantApplied] = useState(false);
+  const assistantLinks = useRef<Map<number, AssistantLink>>(new Map());
+  const assistantOwned = useRef<Map<string, string>>(new Map());
   const [result, setResult] = useState<{
     reference: string;
     token: string;
@@ -247,6 +251,8 @@ export function QuoteClient({
     setActiveRestaurantLine(null);
     setAssistantResult(null);
     setAssistantApplied(false);
+    assistantLinks.current = new Map();
+    assistantOwned.current = new Map();
     setConsent(false);
     setError("");
   }, []);
@@ -578,6 +584,7 @@ export function QuoteClient({
     setAssistantBusy(true);
     setError("");
     setAssistantApplied(false);
+    const budgetValue = Math.round(Number(budget));
     try {
       const response = await fetch("/api/quote-assistant/parse", {
         method: "POST",
@@ -588,6 +595,7 @@ export function QuoteClient({
           checkIn: checkIn || null,
           checkOut: checkOut || null,
           ...(people === "" ? {} : { people }),
+          ...(budgetValue > 0 && budgetValue <= 1000000000 ? { budget: budgetValue } : {}),
         }),
       });
       const data = await response.json();
@@ -610,44 +618,81 @@ export function QuoteClient({
       setAssistantBusy(false);
     }
   }
+  function assistantPrice(item: CatalogItem) {
+    if (item.price <= 0) return tr(locale, "Tarif sur demande", "Price on request");
+    const unit = item.pricingUnit === "night"
+      ? tr(locale, "nuit", "night")
+      : item.pricingUnit === "day"
+        ? tr(locale, "jour", "day")
+        : tr(locale, "pers.", "person");
+    return `${formatXaf(item.price, locale)} / ${unit}`;
+  }
+  function assistantCartLine(line: QuoteAssistantProposalLine, item: CatalogItem, lineId = id()): CartLine {
+    return {
+      lineId,
+      property_id: item.id,
+      quantity: line.quantity,
+      order_dates: line.dates,
+      order_time: line.orderTime,
+      meal_types: line.mealTypes,
+      parent_item_name: line.parentItemName,
+    };
+  }
+  function mergeAssistantLine(next: CartLine[], line: CartLine): AssistantLink {
+    const category = items.find((entry) => entry.id === line.property_id)?.category || "";
+    const existingIndex = next.findIndex(
+      (current) =>
+        assistantLineKey(current) === assistantLineKey(line) &&
+        (items.find((entry) => entry.id === current.property_id)
+          ?.category === "restaurant" ||
+          current.property_id === line.property_id),
+    );
+    if (existingIndex >= 0) {
+      next[existingIndex] = {
+        ...next[existingIndex],
+        quantity: line.quantity,
+        order_dates: line.order_dates || next[existingIndex].order_dates,
+        order_time: line.order_time || next[existingIndex].order_time,
+        meal_types: line.meal_types || next[existingIndex].meal_types,
+      };
+      return { lineId: next[existingIndex].lineId, owned: false, category };
+    }
+    next.push(line);
+    return { lineId: line.lineId, owned: true, category };
+  }
   function applyAssistantSelection(result: QuoteAssistantResult) {
     resumeQuoteDraft();
     if (result.people != null) setPeople(result.people);
+    if (!checkIn && !checkOut && result.checkIn && result.checkOut && validDateRange(result.checkIn, result.checkOut)) {
+      setCheckIn(result.checkIn);
+      setCheckOut(result.checkOut);
+    }
+    const indexes: number[] = [];
     const incoming = result.lines
-      .map((line) => {
+      .map((line, index) => {
         const item = items.find((entry) => entry.id === line.catalogItemId);
         if (!item) return null;
-        return {
-          lineId: id(),
-          property_id: item.id,
-          quantity: line.quantity,
-          order_dates: line.dates,
-          order_time: line.orderTime,
-          meal_types: line.mealTypes,
-          parent_item_name: line.parentItemName,
-        } satisfies CartLine;
+        indexes.push(index);
+        return assistantCartLine(line, item);
       })
       .filter(Boolean) as CartLine[];
+    const previous = new Map(assistantOwned.current);
+    const refreshed = new Set(incoming.map((line) => items.find((entry) => entry.id === line.property_id)?.category));
     setCart((old) => {
-      const next = [...old];
-      for (const line of incoming) {
-        const existingIndex = next.findIndex(
-          (current) =>
-            assistantLineKey(current) === assistantLineKey(line) &&
-            (items.find((entry) => entry.id === current.property_id)
-              ?.category === "restaurant" ||
-              current.property_id === line.property_id),
-        );
-        if (existingIndex >= 0)
-          next[existingIndex] = {
-            ...next[existingIndex],
-            quantity: line.quantity,
-            order_dates: line.order_dates || next[existingIndex].order_dates,
-            order_time: line.order_time || next[existingIndex].order_time,
-            meal_types: line.meal_types || next[existingIndex].meal_types,
-          };
-        else next.push(line);
-      }
+      // A new proposal replaces what the assistant added earlier in the same categories.
+      const next = old.filter((line) => !(previous.has(line.lineId) && refreshed.has(previous.get(line.lineId))));
+      const owned = new Map([...previous].filter(([lineId]) => next.some((line) => line.lineId === lineId)));
+      const links = new Map<number, AssistantLink>();
+      const filled = new Set<string>();
+      incoming.forEach((line, position) => {
+        const twin = next.find((current) => filled.has(current.lineId) && assistantLineKey(current) === assistantLineKey(line));
+        const link = mergeAssistantLine(next, twin ? { ...line, quantity: Math.min(50, twin.quantity + line.quantity) } : line);
+        filled.add(link.lineId);
+        if (link.owned) owned.set(link.lineId, link.category);
+        links.set(indexes[position], link);
+      });
+      assistantOwned.current = owned;
+      assistantLinks.current = links;
       return next;
     });
     if (incoming[0])
@@ -660,6 +705,59 @@ export function QuoteClient({
   function applyAssistantResult() {
     if (!assistantResult) return;
     applyAssistantSelection(assistantResult);
+  }
+  function swapAssistantLine(index: number, catalogItemId: number) {
+    const current = assistantResult?.lines[index];
+    const target = current?.alternatives?.find((entry) => entry.catalogItemId === catalogItemId);
+    const item = items.find((entry) => entry.id === catalogItemId);
+    if (!assistantResult || !current?.catalogItemId || !target || !item) return;
+    resumeQuoteDraft();
+    const swapped: QuoteAssistantProposalLine = {
+      ...current,
+      catalogItemId: target.catalogItemId,
+      quantity: target.quantity,
+      reason: undefined,
+      alternatives: (current.alternatives || []).map((entry) =>
+        entry.catalogItemId === catalogItemId
+          ? { catalogItemId: current.catalogItemId!, quantity: current.quantity }
+          : entry,
+      ),
+    };
+    setAssistantResult({
+      ...assistantResult,
+      // Warnings described the initial proposal.
+      warnings: [],
+      lines: assistantResult.lines.map((line, position) => (position === index ? swapped : line)),
+    });
+    if (!assistantApplied) return;
+    const link = assistantLinks.current.get(index);
+    const links = new Map(assistantLinks.current);
+    const ownedBefore = new Map(assistantOwned.current);
+    const replacement = assistantCartLine(swapped, item, link?.owned ? link.lineId : id());
+    setCart((old) => {
+      const next = [...old];
+      const owned = new Map(ownedBefore);
+      const nextLinks = new Map(links);
+      const position = link ? next.findIndex((line) => line.lineId === link.lineId) : -1;
+      const collision = next.some((line) => line.lineId !== replacement.lineId && assistantLineKey(line) === assistantLineKey(replacement));
+      if (position >= 0 && !collision) {
+        next[position] = replacement;
+        nextLinks.set(index, { lineId: replacement.lineId, owned: true, category: item.category });
+        owned.set(replacement.lineId, item.category);
+      } else {
+        if (position >= 0) {
+          next.splice(position, 1);
+          owned.delete(link!.lineId);
+        }
+        const merged = mergeAssistantLine(next, replacement);
+        if (merged.owned) owned.set(merged.lineId, merged.category);
+        nextLinks.set(index, merged);
+      }
+      assistantLinks.current = nextLinks;
+      assistantOwned.current = owned;
+      return next;
+    });
+    if (link && activeRestaurantLine === link.lineId) clearRestaurantStaging();
   }
 
   async function submit(e: FormEvent) {
@@ -1198,15 +1296,16 @@ export function QuoteClient({
                       }}
                     />
                   </label>
-                  <label className="field full">
-                    <span>
+                  <div className="field full">
+                    <label className="quote-message-label" htmlFor="quote-message">
                       {tr(
                         locale,
                         "PRÉCISEZ L’OBJET DE VOTRE DEMANDE (OPTIONNEL)",
                         "TELL US ABOUT YOUR PLANS (OPTIONAL)",
                       )}
-                    </span>
+                    </label>
                     <textarea
+                      id="quote-message"
                       ref={projectDescriptionRef}
                       maxLength={4000}
                       value={message}
@@ -1260,34 +1359,61 @@ export function QuoteClient({
                       </div>
                     )}
                     {method === "assistant" && assistantResult && (
-                      <div className="quote-assistant-result">
+                      <div className="quote-assistant-result" aria-live="polite">
                         <strong>
-                          {tr(
-                            locale,
-                            "Voici ce que nous avons compris",
-                            "Here is what we understood",
-                          )}
+                          {assistantResult.canApply
+                            ? tr(locale, "Notre proposition", "Our proposal")
+                            : tr(locale, "Aucune proposition pour le moment", "No proposal yet")}
                         </strong>
-                        <ul>
+                        {assistantResult.lines.length > 0 && <ul>
                           {assistantResult.lines.map((line, index) => {
                             const item = items.find((entry) => entry.id === line.catalogItemId);
                             const mealLabels = line.mealTypes?.map((meal) => meals.find((entry) => entry[0] === meal)?.[locale === "en" ? 2 : 1] || meal).join(" · ");
+                            const alternatives = (line.alternatives || []).flatMap((entry) => {
+                              const other = items.find((candidate) => candidate.id === entry.catalogItemId);
+                              return other ? [{ ...entry, item: other }] : [];
+                            });
                             return (
                             <li key={`${line.requestedLabel}-${index}`}>
+                              <span className="assistant-line-title">
                               {line.quantity} × {item ? (locale === "en" ? item.nameEn : item.nameFr) : line.requestedLabel}
                               {line.dates?.length
                                 ? ` · ${line.dates.join(", ")}`
                                 : ""}
                               {mealLabels ? ` · ${mealLabels}` : ""}
                               {line.orderTime ? ` · ${line.orderTime}` : ""}
+                              </span>
+                              {item && (
+                                <span className="assistant-line-meta">
+                                  {assistantPrice(item)}
+                                  {line.reason ? ` · ${line.reason}` : ""}
+                                </span>
+                              )}
+                              {item && alternatives.length > 0 && (
+                                <div className="assistant-alternatives" role="group" aria-label={tr(locale, "Autres choix possibles", "Other options")}>
+                                  <span>{tr(locale, "Autres choix possibles :", "Other options:")}</span>
+                                  {alternatives.map((entry) => (
+                                    <button
+                                      type="button"
+                                      key={entry.catalogItemId}
+                                      className="assistant-alternative"
+                                      disabled={assistantBusy || remaining[entry.catalogItemId] === 0}
+                                      onClick={() => swapAssistantLine(index, entry.catalogItemId)}
+                                    >
+                                      <b>{entry.quantity} × {locale === "en" ? entry.item.nameEn : entry.item.nameFr}</b>
+                                      <small>{assistantPrice(entry.item)}</small>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </li>
                             );
                           })}
-                        </ul>
+                        </ul>}
                         {assistantResult.questions.length > 0 && (
                           <div className="assistant-questions">
                             <strong>
-                              {tr(locale, "À préciser", "Needs clarification")}
+                              {tr(locale, "Bon à savoir", "Good to know")}
                             </strong>
                             {assistantResult.questions.map((question) => (
                               <p key={question}>{question}</p>
@@ -1317,9 +1443,21 @@ export function QuoteClient({
                             )}
                           </button>
                         )}
+                        {!assistantResult.canApply && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => {
+                              chooseMethod("manual");
+                              document.querySelector(".quote-form-layout")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            }}
+                          >
+                            {tr(locale, "Parcourir le catalogue", "Browse the catalog")}
+                          </button>
+                        )}
                       </div>
                     )}
-                  </label>
+                  </div>
                 </div>
               </div>
               <div className="form-card">

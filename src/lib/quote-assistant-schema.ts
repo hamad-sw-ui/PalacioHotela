@@ -30,10 +30,15 @@ export const quoteAssistantInputSchema = z.object({
   checkIn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   checkOut: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   people: z.coerce.number().int().min(1).max(1000).optional(),
+  budget: z.coerce.number().int().min(0).max(1000000000).optional().nullable(),
 }).strict();
 
 export type QuoteAssistantLine = z.infer<typeof quoteAssistantLineSchema>;
-export type QuoteAssistantResult = z.infer<typeof quoteAssistantModelSchema> & {
+/** Another catalog item the visitor can swap in, sized by the server. */
+export type QuoteAssistantAlternative = { catalogItemId: number; quantity: number };
+export type QuoteAssistantProposalLine = QuoteAssistantLine & { alternatives?: QuoteAssistantAlternative[]; reason?: string };
+export type QuoteAssistantResult = Omit<z.infer<typeof quoteAssistantModelSchema>, "lines"> & {
+  lines: QuoteAssistantProposalLine[];
   source: "local" | "ai";
   canApply: boolean;
   checkIn?: string | null;

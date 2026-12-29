@@ -121,26 +121,43 @@ function datesFromUnknown(value: unknown) {
   return normalizeDates(list.map((entry) => isoDateValue(entry)).filter((entry): entry is string => Boolean(entry)));
 }
 
+/** Models sometimes answer with null ids or a 0-100 confidence; keep the line usable. */
+function confidenceValue(value: unknown) {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (value === null || value === "" || !Number.isFinite(number) || number < 0) return undefined;
+  if (number <= 1) return number;
+  return number <= 100 ? number / 100 : undefined;
+}
+
+function positiveInteger(value: unknown) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") return undefined;
+  const number = Math.round(Number(value));
+  return Number.isFinite(number) && number > 0 ? number : undefined;
+}
+
 export function coerceAssistantLine(value: unknown): QuoteAssistantLine | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  const category = assistantCategory.safeParse(raw.category);
+  const category = assistantCategory.safeParse(typeof raw.category === "string" ? raw.category.trim().toLowerCase() : raw.category);
   if (!category.success) return null;
   const meals = mealCodes(raw.mealTypes ?? raw.meal_types);
-  const dates = datesFromUnknown(raw.dates ?? raw.orderDates ?? raw.order_dates);
+  const dates = datesFromUnknown(raw.dates ?? raw.orderDates ?? raw.order_dates).slice(0, 60);
+  const parent = typeof raw.parentItemName === "string" ? raw.parentItemName : typeof raw.parent_item_name === "string" ? raw.parent_item_name : undefined;
+  const quantity = positiveInteger(raw.quantity);
   const parsed = quoteAssistantLineSchema.safeParse({
-    requestedLabel: String(raw.requestedLabel ?? raw.label ?? raw.name ?? "").trim() || category.data,
+    requestedLabel: String(raw.requestedLabel ?? raw.label ?? raw.name ?? "").trim().slice(0, 200) || category.data,
     category: category.data,
-    catalogItemId: raw.catalogItemId ?? raw.catalog_item_id ?? raw.id,
-    quantity: raw.quantity ?? 1,
+    catalogItemId: positiveInteger(raw.catalogItemId ?? raw.catalog_item_id ?? raw.id),
+    quantity: quantity ? Math.min(1000, quantity) : 1,
     checkIn: isoDateValue(raw.checkIn ?? raw.check_in),
     checkOut: isoDateValue(raw.checkOut ?? raw.check_out),
     dates: dates.length ? dates : undefined,
-    mealTypes: meals.length ? meals : undefined,
+    mealTypes: meals.length ? meals.slice(0, 5) : undefined,
     orderTime: clockValue(raw.orderTime ?? raw.order_time),
-    parentItemName: typeof raw.parentItemName === "string" ? raw.parentItemName : typeof raw.parent_item_name === "string" ? raw.parent_item_name : undefined,
-    confidence: raw.confidence,
-    ambiguity: typeof raw.ambiguity === "string" ? raw.ambiguity : undefined,
+    parentItemName: parent?.trim() ? parent.trim().slice(0, 200) : undefined,
+    confidence: confidenceValue(raw.confidence),
+    ambiguity: typeof raw.ambiguity === "string" && raw.ambiguity.trim() ? raw.ambiguity.trim().slice(0, 300) : undefined,
   });
   return parsed.success ? parsed.data : null;
 }
@@ -150,10 +167,10 @@ export function coerceAssistantModel(value: unknown) {
   const lines = (Array.isArray(raw.lines) ? raw.lines : []).map(coerceAssistantLine).filter((line): line is QuoteAssistantLine => Boolean(line));
   const textList = (entries: unknown) => (Array.isArray(entries) ? entries : []).map((entry) => String(entry || "").trim()).filter((entry) => entry.length >= 3 && entry.length <= 300).slice(0, 5);
   return quoteAssistantModelSchema.parse({
-    lines,
+    lines: lines.slice(0, 30),
     questions: textList(raw.questions),
     warnings: textList(raw.warnings),
-    confidence: raw.confidence,
+    confidence: confidenceValue(raw.confidence),
   });
 }
 

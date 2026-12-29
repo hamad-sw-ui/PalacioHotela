@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test:quote": "node --import tsx --test scripts/quote-regression.test.ts scripts/quote-draft.test.ts",
+    "test:quote": "node --import tsx --test scripts/quote-regression.test.ts scripts/quote-draft.test.ts scripts/quote-assistant.test.ts",
     "test:theme": "node --import tsx --test scripts/theme-customization.test.ts",
     "test:ai": "node --import tsx --test scripts/ai-chat.test.ts",
     "test:smtp": "node --import tsx --test scripts/smtp.test.ts",
