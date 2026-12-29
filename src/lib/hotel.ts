@@ -39,7 +39,7 @@ export async function getSettings() {
       heroSubtitleEn: DEFAULT_HERO_SUBTITLE_EN,
       aboutFr: "Plus qu’un hôtel, une destination.", aboutEn: "More than a hotel, a destination.", aboutImage: "/images/palacio-dining.jpg",
       pageHeroImage: "", galleryImage2: "", galleryImage3: "", fallbackImage: "",
-      theme: "forest", themeColors: null, email: "bonjour@palaciohotel.com", phone: "+237 6 99 00 00 00", whatsapp: "237699000000", instagramUrl: "", facebookUrl: "",
+      theme: "forest", themeColors: null, typographyConfig: null, email: "bonjour@palaciohotel.com", phone: "+237 6 99 00 00 00", whatsapp: "237699000000", instagramUrl: "", facebookUrl: "",
       addressFr: "Bastos, Yaoundé, Cameroun", addressEn: "Bastos, Yaoundé, Cameroon", latitude: 4.0511, longitude: 9.7679,
       timeZone: DEFAULT_TIME_ZONE, cityFr: "Yaoundé", cityEn: "Yaounde", countryFr: "Cameroun", countryEn: "Cameroon", taglineFr: LOCATION_FALLBACKS.taglineFr, taglineEn: LOCATION_FALLBACKS.taglineEn, footerBaselineFr: LOCATION_FALLBACKS.footerBaselineFr, footerBaselineEn: LOCATION_FALLBACKS.footerBaselineEn,
       acceptingQuotes: true, aiProvider: "auto", aiBaseUrl: "", aiModel: "", aiApiKey: "", quoteSignatureUrl: "", quoteStampUrl: "", quoteHeaderImageUrl: "", quoteSignerName: "", quoteSignerRole: "", quoteTermsFr: "", quoteTermsEn: "", smtpHost: "", smtpPort: 587, smtpSecure: false, smtpRequireTls: true, smtpUser: "", smtpPassword: "", smtpFrom: "", stripeSecretKey: "", stripeWebhookSecret: "", paypalClientId: "", paypalClientSecret: "", paypalEnv: "sandbox", paypalXafPerEur: 655.957, googleClientId: "", googleClientSecret: "", updatedAt: new Date(),

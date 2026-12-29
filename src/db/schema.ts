@@ -1,5 +1,6 @@
 import { jsonb, boolean, date, doublePrecision, index, integer, pgTable, serial, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 import type { QuotePdfPalette } from "@/lib/quote-pdf-theme";
+import type { TypographyConfig } from "@/lib/typography";
 import { DEFAULT_ADDRESS_EN, DEFAULT_ADDRESS_FR, DEFAULT_HERO_SUBTITLE_EN, DEFAULT_HERO_SUBTITLE_FR, DEFAULT_TIME_ZONE, LOCATION_FALLBACKS } from "@/lib/location-copy";
 
 export type SelectedItem = {
@@ -60,6 +61,7 @@ heroSubtitleEn: text("hero_subtitle_en").notNull().default(DEFAULT_HERO_SUBTITLE
   fallbackImage: text("fallback_image").notNull().default(""),
   theme: varchar("theme", { length: 24 }).notNull().default("forest"),
   themeColors: jsonb("theme_colors").$type<QuotePdfPalette | null>(),
+  typographyConfig: jsonb("typography_config").$type<TypographyConfig | null>(),
   email: varchar("email", { length: 255 }).notNull().default("bonjour@palaciohotel.com"),
   phone: varchar("phone", { length: 60 }).notNull().default("+237 6 99 00 00 00"),
   whatsapp: varchar("whatsapp", { length: 60 }).notNull().default("237699000000"),

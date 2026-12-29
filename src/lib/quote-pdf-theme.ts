@@ -47,6 +47,77 @@ export function paletteIsCustom(theme: string | null | undefined, custom: unknow
   return paletteRoles.some((key) => merged[key] !== base[key]);
 }
 
+const contrastPairs = [
+  { foreground: "white", background: "primary", minimum: 4.5 },
+  { foreground: "white", background: "dark", minimum: 4.5 },
+  { foreground: "white", background: "accent", minimum: 4.5 },
+  { foreground: "ink", background: "white", minimum: 4.5 },
+  { foreground: "muted", background: "white", minimum: 4.5 },
+  { foreground: "ink", background: "paper", minimum: 4.5 },
+  { foreground: "muted", background: "paper", minimum: 4.5 },
+  { foreground: "accent", background: "paper", minimum: 4.5 },
+  { foreground: "accent", background: "soft", minimum: 4.5 },
+  { foreground: "dark", background: "accentLight", minimum: 4.5 },
+  { foreground: "accentLight", background: "primary", minimum: 4.5 },
+  { foreground: "accentLight", background: "dark", minimum: 4.5 },
+  { foreground: "ink", background: "soft", minimum: 4.5 },
+  { foreground: "muted", background: "soft", minimum: 4.5 },
+  { foreground: "muted", background: "footer", minimum: 4.5 },
+  { foreground: "border", background: "paper", minimum: 3 },
+  { foreground: "border", background: "soft", minimum: 3 },
+  { foreground: "border", background: "white", minimum: 3 },
+] as const satisfies readonly { foreground: (typeof paletteRoles)[number]; background: (typeof paletteRoles)[number]; minimum: number }[];
+
+function luminance(color: string) {
+  const value = hexColor(color);
+  if (!value) return null;
+  const channels = value.slice(1).match(/.{2}/g)?.map((part) => {
+    const channel = parseInt(part, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  if (!channels || channels.length !== 3) return null;
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+export function contrastRatio(first: string, second: string) {
+  const firstLuminance = luminance(first);
+  const secondLuminance = luminance(second);
+  if (firstLuminance === null || secondLuminance === null) return null;
+  return (Math.max(firstLuminance, secondLuminance) + 0.05) / (Math.min(firstLuminance, secondLuminance) + 0.05);
+}
+
+export type PaletteContrastIssue = {
+  foreground: (typeof paletteRoles)[number];
+  background: (typeof paletteRoles)[number];
+  ratio: number;
+  minimum: number;
+};
+
+export function paletteContrastIssues(theme: string | null | undefined, custom: unknown): PaletteContrastIssue[] {
+  const palette = mergePalette(theme, custom);
+  return contrastPairs.flatMap(({ foreground, background, minimum }) => {
+    const ratio = contrastRatio(palette[foreground], palette[background]);
+    if (ratio === null || ratio >= minimum) return [];
+    return [{ foreground, background, ratio, minimum }];
+  });
+}
+
+export function validateThemePalette(theme: string | null | undefined, custom: Record<string, string> | null): QuotePdfPalette | null {
+  if (!custom) return null;
+  const knownRoles = new Set<string>(paletteRoles);
+  if (Object.keys(custom).some((role) => !knownRoles.has(role))) {
+    throw new Error("La palette contient un rôle de couleur inconnu.");
+  }
+  for (const role of paletteRoles) {
+    const value = custom[role];
+    if (typeof value === "string" && value.trim() && !hexColor(value)) {
+      throw new Error("Une couleur du thème est invalide.");
+    }
+  }
+  if (!paletteIsCustom(theme, custom)) return null;
+  return mergePalette(theme, custom);
+}
+
 const quoteThemes = new Set(["forest", "midnight", "terracotta"]);
 
 export function resolveQuoteTheme(quote: { themeSnapshot?: string | null }, settings: { theme?: string | null }) {

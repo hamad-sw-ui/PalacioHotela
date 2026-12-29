@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { quoteTabIconUrl } from "@/lib/brand-logos";
 import { getSettings } from "@/lib/hotel";
 import { mergePalette } from "@/lib/quote-pdf-theme";
 import { themeVariableStyle } from "@/lib/platform-colors";
+import { typographyStyle } from "@/lib/typography";
 import { hotelCity } from "@/lib/location-copy";
 import "./globals.css";
 import "./extra.css";
@@ -81,7 +82,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const settings = await getSettings();
   const theme = settings?.theme === "midnight" || settings?.theme === "terracotta" ? settings.theme : "forest";
   const colors = settings?.themeColors ? mergePalette(theme, settings.themeColors) : null;
-  return <html lang="fr" data-theme={theme} style={themeVariableStyle(theme, colors)} data-scroll-behavior="smooth">
+  const style = { ...themeVariableStyle(theme, colors), ...typographyStyle(settings?.typographyConfig) } as CSSProperties;
+  return <html lang="fr" data-theme={theme} style={style} data-scroll-behavior="smooth">
     <head>
       {process.env.NODE_ENV === "development" && <script id="cursor-hydration-guard" dangerouslySetInnerHTML={{ __html: cursorHydrationGuard }} />}
     </head>

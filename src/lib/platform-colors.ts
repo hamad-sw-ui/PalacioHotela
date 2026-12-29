@@ -538,6 +538,7 @@ export function themeVariableStyle(theme: string, custom?: QuotePdfPalette | nul
     "--gold-light": palette.accentLight,
     "--paper": palette.paper,
     "--pale": palette.soft,
+    "--white": palette.white,
   };
   for (const color of platformColors) style[tokenName(color)] = custom ? themeColorForPalette(color, palette) : themeColor(color, theme);
   return style as CSSProperties;
@@ -549,7 +550,7 @@ function themeColorForPalette(raw: string, palette: QuotePdfPalette) {
   for (const key of brandKeys) {
     if (normalizeHex(forest[key]) === norm) return palette[key];
   }
-  if (raw.trim().toLowerCase() === "#fff" || raw.trim().toLowerCase() === "#ffffff") return raw;
+  if (raw.trim().toLowerCase() === "#fff" || raw.trim().toLowerCase() === "#ffffff") return palette.white;
   const parsed = parseColor(raw);
   if (!parsed) return raw;
   const { h, s, l } = rgbToHsl(parsed.r, parsed.g, parsed.b);

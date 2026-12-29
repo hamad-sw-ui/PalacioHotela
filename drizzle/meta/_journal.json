@@ -134,6 +134,13 @@
       "when": 1793969000000,
       "tag": "0019_content_page_news_gallery",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796000400000,
+      "tag": "0020_typography_settings",
+      "breakpoints": true
     }
   ]
 }

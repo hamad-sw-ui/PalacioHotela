@@ -15,6 +15,7 @@ import { WhatsAppMark } from "@/components/whatsapp-mark";
 import { FacebookMark, InstagramMark } from "@/components/social-marks";
 import { mergePalette, paletteIsCustom } from "@/lib/quote-pdf-theme";
 import { themeVariableStyle } from "@/lib/platform-colors";
+import { mergeTypography, typographyStyle, type TypographyConfig } from "@/lib/typography";
 import { hotelFooterBaseline, hotelTagline } from "@/lib/location-copy";
 
 type Context = { locale: "fr" | "en"; setLocale: (locale: "fr" | "en") => void; settings: HotelSettings; member: boolean | null; setMember: (value: boolean) => void };
@@ -173,15 +174,17 @@ export function SiteShell({ settings, children }: { settings: HotelSettings; chi
   const preview = search.get("apercu");
   const namedPreview = preview === "midnight" || preview === "terracotta" || preview === "forest" ? preview : "";
   const [customPreview, setCustomPreview] = useState<ReturnType<typeof mergePalette> | null>(null);
+  const [typographyPreview, setTypographyPreview] = useState<TypographyConfig | null>(null);
   useEffect(() => {
-    if (preview !== "personnalise") { setCustomPreview(null); return; }
+    if (preview !== "personnalise") { setCustomPreview(null); setTypographyPreview(null); return; }
     try { const stored = JSON.parse(localStorage.getItem("palacio_theme_preview") || "null"); setCustomPreview(paletteIsCustom(settings.theme, stored) ? mergePalette(settings.theme, stored) : null); } catch { setCustomPreview(null); }
+    try { const stored = JSON.parse(localStorage.getItem("palacio_typography_preview") || "null"); setTypographyPreview(stored ? mergeTypography(stored) : null); } catch { setTypographyPreview(null); }
   }, [preview, settings.theme]);
   const theme = namedPreview || settings.theme;
   useEffect(() => { const saved = window.localStorage.getItem("palacio_locale"); if (saved === "en") { setLocaleState("en"); document.documentElement.lang = "en"; } }, []);
   useEffect(() => { authFetch("/api/auth", { cache: "no-store" }).then((response) => response.json()).then((data) => { if (data?.token) setSessionToken(data.token); setMember(Boolean(data?.user)); }).catch(() => setMember(false)); }, []);
   const setLocale = (value: "fr" | "en") => { setLocaleState(value); window.localStorage.setItem("palacio_locale", value); document.documentElement.lang = value; };
-  const previewing = Boolean(namedPreview && namedPreview !== settings.theme) || Boolean(customPreview);
+  const previewing = Boolean(namedPreview && namedPreview !== settings.theme) || Boolean(customPreview) || Boolean(typographyPreview);
   useSectionReveal(`${pathname}?${search.toString()}`);
   useEffect(() => {
     const save = () => rememberSitePath(`${window.location.pathname}${window.location.search}`);
@@ -193,5 +196,18 @@ export function SiteShell({ settings, children }: { settings: HotelSettings; chi
       window.removeEventListener("popstate", save);
     };
   }, [pathname, search]);
-  return <SiteContext.Provider value={{ locale, setLocale, settings, member, setMember }}><div className="site-shell" data-theme={customPreview ? "custom" : theme} style={customPreview ? themeVariableStyle(settings.theme, customPreview) : previewing ? themeVariableStyle(theme) : undefined}>{previewing && <p className="theme-preview-banner">{locale === "en" ? "Unsaved theme preview" : "Aperçu du thème non enregistré"}</p>}<Header/>{children}<Footer/><a className="whatsapp-float" href={whatsappUrl(settings.whatsapp, tr(locale, "Bonjour Palacio Hotel ! J'aimerais avoir plus d'informations.", "Hello Palacio Hotel! I would like more information."))} target="_blank" rel="noopener noreferrer" aria-label="Contacter sur WhatsApp"><WhatsAppMark className="whatsapp-icon" size={31}/><span>{tr(locale, "Écrivez-nous", "Chat with us")}</span></a><ChatWidget/></div></SiteContext.Provider>;
+  const previewStyle = customPreview ? { ...themeVariableStyle(settings.theme, customPreview), ...(typographyPreview ? typographyStyle(typographyPreview) : {}) } : typographyPreview ? typographyStyle(typographyPreview) : (previewing ? themeVariableStyle(theme) : undefined);
+   const previewLabel = typographyPreview
+     ? (locale === "en" ? "Unsaved typography preview" : "Aperçu typographique non enregistré")
+     : (locale === "en" ? "Unsaved theme preview" : "Aperçu du thème non enregistré");
+   return <SiteContext.Provider value={{ locale, setLocale, settings, member, setMember }}>
+     <div className="site-shell" data-theme={customPreview ? "custom" : theme} style={previewStyle}>
+       {previewing && <div className="theme-preview-banner"><span>{previewLabel}</span><Link href="/" className="theme-preview-exit">{locale === "en" ? "Exit preview" : "Quitter l’aperçu"}</Link></div>}
+       <Header/>
+       {children}
+       <Footer/>
+       <a className="whatsapp-float" href={whatsappUrl(settings.whatsapp, tr(locale, "Bonjour Palacio Hotel ! J'aimerais avoir plus d'informations.", "Hello Palacio Hotel! I would like more information."))} target="_blank" rel="noopener noreferrer" aria-label="Contacter sur WhatsApp"><WhatsAppMark className="whatsapp-icon" size={31}/><span>{tr(locale, "Écrivez-nous", "Chat with us")}</span></a>
+       <ChatWidget/>
+     </div>
+   </SiteContext.Provider>;
 }

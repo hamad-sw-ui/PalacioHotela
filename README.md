@@ -4,12 +4,20 @@ Site hôtelier bilingue FR/EN avec réservations, devis PDF en XAF TTC, paiement
 
 ## Démarrer
 
-1. Configurer `DATABASE_URL` et les variables utiles depuis `.env.example`.
-2. Installer les dépendances : `npm install`.
-3. Créer les tables : `npx drizzle-kit push`.
+Consultez [INSTALLATION.md](./INSTALLATION.md) pour le guide complet (Windows,
+PostgreSQL, variables d'environnement, intégrations, VPS, sauvegardes et
+dépannage). En bref :
+
+1. Copier `.env.example` vers `.env` et configurer PostgreSQL ainsi que les
+   identifiants administrateur.
+2. Installer les dépendances : `npm ci`.
+3. Créer/synchroniser les tables : `npx drizzle-kit push`.
 4. Démarrer : `npm run dev` ou `npm run build && npm run start`.
 
-Au premier démarrage, le catalogue, les pages et un compte administrateur sont initialisés. **Démo locale uniquement** : `admin@palaciohotel.com` / `Palacio2026!` si `ADMIN_EMAIL` et `ADMIN_PASSWORD` ne sont pas renseignés. Pour une installation réelle, définir ces variables **avant le premier démarrage** et définir impérativement `SESSION_SECRET` (un secret long et aléatoire). Le changement ultérieur du mot de passe d'un compte existant se fait dans le backoffice.
+Le compte administrateur est créé à partir de `ADMIN_EMAIL` et
+`ADMIN_PASSWORD` si aucun compte correspondant n'existe. Aucun mot de passe
+administrateur de démonstration n'est garanti ; ne démarrez pas une instance de
+production sans définir ces variables et un `SESSION_SECRET` aléatoire.
 
 ### Connexion (onglet normal et aperçu intégré)
 
@@ -26,6 +34,7 @@ Les modifications effectuées dans l'administration exigent ce jeton ou une requ
 - `/reservation` : sélection de prestation, contrôle de disponibilité, demande de réservation, paiement sur place ou redirection vers Stripe / PayPal si configurés. La confirmation de la réservation reste manuelle dans `/admin` même après un paiement reçu.
 - `/devis` : panier multi-prestations en JSON `selected_items` (hébergement, restauration, salles, services), brouillon local persistant, configurations restaurant (repas, dates, heure et parent), et assistant facultatif qui transforme le texte « Racontez-nous votre projet » en proposition structurée validable par le client. La demande est enregistrée sous `DEV-YYYY-NNNNN` et accompagnée d’un accusé de réception PDF. Le backoffice renseigne le montant **global TTC en XAF**, les conditions, la signature et le cachet de l’hôtel, puis envoie le PDF de devis. Le lien privé du client permet de suivre, télécharger, signer et accepter le devis. Les devis finalisés utilisent le modèle PDF thématique version 2 ; les anciennes demandes restent lisibles avec leur modèle historique. Aucun devis n'est converti automatiquement en facture.
 - `/admin` : gestion CRUD des réservations, devis, prestations, pages éditoriales, comptes et messages ; notifications, historique d'activité, contenu bilingue, images, logo, thèmes et géolocalisation GPS.
+- Dans **Paramètres → Identité & thème**, les administrateurs peuvent choisir un préréglage ou personnaliser la palette, vérifier le contraste, prévisualiser le site et réinitialiser les couleurs. Les nouveaux e-mails et PDF utilisent la palette enregistrée ; les devis déjà envoyés conservent leur palette figée.
 - `/compte` : inscription / connexion et consultation des demandes associées au compte.
 - Assistant conversationnel : réponses locales sans clé, ou API OpenAI-compatible / Ollama selon la configuration. Le chatbot n'affirme jamais qu'une réservation est confirmée.
 - Liens WhatsApp directs et messages de réservation préremplis.
@@ -54,10 +63,12 @@ Le backoffice permet d'importer des JPEG, PNG ou WebP (5 Mo maximum) via une rou
 
 ### Déploiement sur un VPS (Ubuntu)
 
-Deux scripts sont fournis à la racine du projet :
+Le guide d'installation complet et les commandes Ubuntu sont dans
+[INSTALLATION.md](./INSTALLATION.md). Deux scripts VPS sont aussi présents à la
+racine du projet :
 
-- `setup-server.sh` — installation initiale du serveur (à exécuter une seule fois, en root, après le premier transfert WinSCP) : Node.js 22, PostgreSQL (base et utilisateur créés avec mot de passe généré), PM2, Nginx en proxy inverse, HTTPS Let's Encrypt, puis premier déploiement. `sudo bash setup-server.sh votredomaine.com`.
-- `deploy.sh` — redéploiement après chaque mise à jour de fichiers : installe les dépendances seulement si `package-lock.json` a changé, applique le schéma Drizzle, rebuild Next.js, redémarre PM2 et vérifie `/api/health`. Options : `bash deploy.sh --quick` (build + redémarrage seulement), `bash deploy.sh --db` (force la mise à jour du schéma).
+- `setup-server.sh` — script historique qui modifie le système, la base et Nginx. Relisez-le et adaptez-le avant toute exécution avec les privilèges root ; suivez le guide plutôt que de le lancer à l'aveugle.
+- `deploy.sh` — redéploiement sur une instance déjà configurée : installe les dépendances si `package-lock.json` a changé, synchronise le schéma Drizzle, reconstruit Next.js, redémarre PM2 et vérifie `/api/health`. Options : `bash deploy.sh --quick` (sans dépendances ni schéma), `bash deploy.sh --db` (force aussi la synchronisation du schéma). Sauvegardez la base et les médias avant un déploiement.
 
 Le cron quotidien de statut des réservations doit être planifié côté VPS, par exemple avec `crontab -e` :
 

@@ -9,7 +9,7 @@ import { requestKindLabel } from "@/lib/request-kind";
 const escapeHtml = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
 
 function template(settings: HotelSettings & { mailOrigin?: string }, eyebrow: string, title: string, greeting: string, body: string, detail: string, footer: string) {
-  return themedEmailHtml(settings.theme, { eyebrow, title, greeting, body, detail, footer, hotelName: settings.hotelName, address: settings.addressFr, phone: settings.phone, email: settings.email }, settings.themeColors, emailLogoDelivery(settings.logoUrl, settings.mailOrigin));
+  return themedEmailHtml(settings.theme, { eyebrow, title, greeting, body, detail, footer, hotelName: settings.hotelName, address: settings.addressFr, phone: settings.phone, email: settings.email }, settings.themeColors, emailLogoDelivery(settings.logoUrl, settings.mailOrigin), settings.typographyConfig);
 }
 
 export function mailDate(value: string | null | undefined, locale: string) {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Activity, ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, Building2, CalendarDays, Check, ChevronRight, Clock3, CreditCard, Download, ExternalLink, Eye, FileText, Globe2, LayoutDashboard, Loader2, LogOut, Mail, MapPin, Menu, Pencil, Plus, Search, Send, Settings2, Trash2, TrendingUp, Users, X } from "lucide-react";
 import type { AdminData, AdminAction, Resource, Section } from "@/components/admin/types";
 import { AdminEditor } from "@/components/admin/admin-editor";
@@ -73,6 +74,7 @@ const bulkOptions: Record<string, { value: string; label: [string, string]; conf
 const statusNames: Record<string, [string, string]> = { pending: ["En attente", "Pending"], confirmed: ["Confirmée", "Confirmed"], checked_in: ["Arrivé", "Checked in"], checked_out: ["Terminé", "Completed"], cancelled: ["Annulée", "Cancelled"], new: ["Nouveau", "New"], in_review: ["En étude", "In review"], quote_sent: ["Devis envoyé", "Quote sent"], negotiating: ["Négociation", "Negotiating"], accepted: ["Accepté", "Accepted"], rejected: ["Refusé", "Rejected"], expired: ["Expiré", "Expired"], paid: ["Payé", "Paid"], refunded: ["Remboursé", "Refunded"], pay_on_site: ["Sur place", "At hotel"], awaiting_payment: ["En attente", "Awaiting"], read: ["Lu", "Read"], answered: ["Répondu", "Answered"] };
 
 export function AdminApp({ onSignedOut }: { onSignedOut: () => void }) {
+  const router = useRouter();
   const [data, setData] = useState<AdminData | null>(null);
   const [loading, setLoading] = useState(true);
   const [section, setSectionState] = useState<Section>("overview");
@@ -123,10 +125,14 @@ export function AdminApp({ onSignedOut }: { onSignedOut: () => void }) {
       if (response.status === 401) { onSignedOut(); return { ok: false }; }
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Une erreur est survenue.");
-      if (resource === "settings" && action === "update" && body.result) setData((current) => current ? { ...current, settings: body.result } : current);
+      const settingsUpdated = resource === "settings" && action === "update";
+      if (settingsUpdated && body.result) {
+        setData((current) => current ? { ...current, settings: body.result } : current);
+        router.refresh();
+      }
       const quietRead = (resource === "messages" && action === "read") || (resource === "notifications" && action === "read" && payload?.quiet === true);
       if (!quietRead) setToast({ text: action === "reply" && body.result?.emailSent === false ? T("Réponse enregistrée. SMTP non configuré : l’e-mail n’a pas été envoyé.", "Reply saved. SMTP is not configured: the email was not sent.") : action === "reply" ? T("Réponse envoyée.", "Reply sent.") : action === "send" && body.result?.emailSent === false ? T("Devis publié. SMTP non configuré : envoyez le lien au client manuellement.", "Quote published. SMTP not configured: share the link manually.") : action === "bulk" && typeof body.result?.count === "number" ? T(`${body.result.count} élément(s) traité(s).${body.result.emailFailures ? ` ${body.result.emailFailures} notification(s) n’ont pas pu être envoyée(s).` : ""}`, `${body.result.count} item(s) processed.${body.result.emailFailures ? ` ${body.result.emailFailures} notification(s) could not be sent.` : ""}`) : T("Modifications enregistrées avec succès.", "Changes saved successfully.") });
-      await fetchData();
+      if (!settingsUpdated) await fetchData();
       return { ok: true, result: body.result };
     } catch (err) { const message = err instanceof Error ? err.message : "Erreur"; setToast({ text: message, error: true }); return { ok: false, error: message }; }
   };
